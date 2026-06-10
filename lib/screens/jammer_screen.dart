@@ -10,12 +10,14 @@ class JammerScreen extends StatefulWidget {
 }
 
 class _JammerScreenState extends State<JammerScreen> {
-  List<String> _cameras = [];
-  Set<String> _selectedCameras = {};
+  // Lưu danh sách thiết bị chi tiết (ip, vendor, category, isCamera, openPorts, mac)
+  List<Map<String, dynamic>> _devices = [];
+  Set<String> _selectedDeviceIps = {};
   String _log = '';
   bool _isScanning = false;
   bool _isAttacking = false;
   bool _cancelScan = false;
+
   final TextEditingController _durationController = TextEditingController(
     text: '120',
   );
@@ -43,19 +45,19 @@ class _JammerScreenState extends State<JammerScreen> {
     }
     setState(() {
       _isScanning = true;
-      _cameras = [];
-      _selectedCameras.clear();
+      _devices = [];
+      _selectedDeviceIps.clear();
       _cancelScan = false;
     });
     _addLog('🔍 Bắt đầu quét tổng lực + mDNS (tìm camera cloud)');
     final scanner = NetworkScanner(onLog: _addLog);
-    final found = await scanner.scan(() => _cancelScan);
+    final devices = await scanner.scanEnhanced(() => _cancelScan);
     setState(() {
-      _cameras = found;
+      _devices = devices;
       _isScanning = false;
     });
     _addLog(
-      '✅ Quét hoàn tất. Tìm thấy ${_cameras.length} thiết bị (bao gồm cloud).',
+      '✅ Quét hoàn tất. Tìm thấy ${_devices.length} thiết bị (bao gồm cloud).',
     );
   }
 
@@ -70,20 +72,28 @@ class _JammerScreenState extends State<JammerScreen> {
       _addLog('⚠️ Định dạng IP không hợp lệ. Ví dụ: 192.168.1.100');
       return;
     }
-    if (!_cameras.contains(ip)) {
-      setState(() {
-        _cameras.add(ip);
-        _selectedCameras.add(ip);
-      });
-      _addLog('➕ Đã thêm IP thủ công: $ip');
-      _manualIpController.clear();
-    } else {
-      _addLog('⚠️ IP $ip đã tồn tại.');
+    // Kiểm tra xem IP đã tồn tại chưa
+    if (_devices.any((d) => d['ip'] == ip)) {
+      _addLog('⚠️ IP $ip đã tồn tại trong danh sách.');
+      return;
     }
+    setState(() {
+      _devices.add({
+        'ip': ip,
+        'openPorts': <int>[],
+        'mac': '',
+        'vendor': 'Thủ công',
+        'category': 'unknown',
+        'isCamera': true, // Mặc định coi là camera để ưu tiên tấn công
+      });
+      _selectedDeviceIps.add(ip);
+    });
+    _addLog('➕ Đã thêm IP thủ công: $ip (được đánh dấu là camera)');
+    _manualIpController.clear();
   }
 
   Future<void> _attackSelected() async {
-    if (_selectedCameras.isEmpty) {
+    if (_selectedDeviceIps.isEmpty) {
       _addLog('⚠️ Chưa chọn thiết bị nào.');
       return;
     }
@@ -92,16 +102,20 @@ class _JammerScreenState extends State<JammerScreen> {
     final int duration = int.tryParse(_durationController.text) ?? 120;
     final int threads = int.tryParse(_threadsController.text) ?? 12;
     _addLog(
-      '🚀 Tấn công ${_selectedCameras.length} thiết bị đã chọn, $threads luồng/thiết bị, $duration giây',
+      '🚀 Tấn công ${_selectedDeviceIps.length} thiết bị đã chọn, $threads luồng/thiết bị, $duration giây',
     );
     final attackService = AttackService(onLog: _addLog);
-    await attackService.attackAll(_selectedCameras.toList(), duration, threads);
+    await attackService.attackAll(
+      _selectedDeviceIps.toList(),
+      duration,
+      threads,
+    );
     setState(() => _isAttacking = false);
     _addLog('🎉 Hoàn thành tấn công các thiết bị đã chọn.');
   }
 
   Future<void> _attackAll() async {
-    if (_cameras.isEmpty) {
+    if (_devices.isEmpty) {
       _addLog('⚠️ Chưa có thiết bị nào. Hãy quét mạng hoặc thêm IP thủ công.');
       return;
     }
@@ -109,11 +123,12 @@ class _JammerScreenState extends State<JammerScreen> {
     setState(() => _isAttacking = true);
     final int duration = int.tryParse(_durationController.text) ?? 120;
     final int threads = int.tryParse(_threadsController.text) ?? 12;
+    final allIps = _devices.map((d) => d['ip'] as String).toList();
     _addLog(
-      '🚀 Tấn công ĐỒNG LOẠT ${_cameras.length} thiết bị, $threads luồng/thiết bị, $duration giây',
+      '🚀 Tấn công ĐỒNG LOẠT ${allIps.length} thiết bị, $threads luồng/thiết bị, $duration giây',
     );
     final attackService = AttackService(onLog: _addLog);
-    await attackService.attackAll(_cameras, duration, threads);
+    await attackService.attackAll(allIps, duration, threads);
     setState(() => _isAttacking = false);
     _addLog('🎉 Hoàn thành tấn công tất cả thiết bị.');
   }
@@ -246,7 +261,7 @@ class _JammerScreenState extends State<JammerScreen> {
                     ),
                   const SizedBox(height: 12),
                   ElevatedButton(
-                    onPressed: (_cameras.isEmpty || _isAttacking)
+                    onPressed: (_devices.isEmpty || _isAttacking)
                         ? null
                         : _attackAll,
                     style: ElevatedButton.styleFrom(
@@ -267,7 +282,7 @@ class _JammerScreenState extends State<JammerScreen> {
                   ),
                   const SizedBox(height: 12),
                   ElevatedButton(
-                    onPressed: (_selectedCameras.isEmpty || _isAttacking)
+                    onPressed: (_selectedDeviceIps.isEmpty || _isAttacking)
                         ? null
                         : _attackSelected,
                     style: ElevatedButton.styleFrom(
@@ -281,7 +296,7 @@ class _JammerScreenState extends State<JammerScreen> {
                     child: Text(
                       _isAttacking
                           ? 'ĐANG TẤN CÔNG'
-                          : 'TẤN CÔNG ĐÃ CHỌN (${_selectedCameras.length})',
+                          : 'TẤN CÔNG ĐÃ CHỌN (${_selectedDeviceIps.length})',
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -289,7 +304,7 @@ class _JammerScreenState extends State<JammerScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  if (_cameras.isNotEmpty)
+                  if (_devices.isNotEmpty)
                     Container(
                       constraints: const BoxConstraints(maxHeight: 100),
                       child: SingleChildScrollView(
@@ -297,22 +312,33 @@ class _JammerScreenState extends State<JammerScreen> {
                         child: Wrap(
                           spacing: 8,
                           runSpacing: 8,
-                          children: _cameras.map((ip) {
+                          children: _devices.map((device) {
+                            final ip = device['ip'] as String;
+                            final isCamera = device['isCamera'] as bool;
+                            final vendor = device['vendor'] as String;
+                            final label = isCamera
+                                ? '🔴 $ip ($vendor)'
+                                : '🟢 $ip ($vendor)';
                             return ChoiceChip(
-                              label: Text(ip),
-                              selected: _selectedCameras.contains(ip),
+                              label: Text(label),
+                              selected: _selectedDeviceIps.contains(ip),
                               onSelected: (selected) {
                                 setState(() {
                                   if (selected) {
-                                    _selectedCameras.add(ip);
+                                    _selectedDeviceIps.add(ip);
                                   } else {
-                                    _selectedCameras.remove(ip);
+                                    _selectedDeviceIps.remove(ip);
                                   }
                                 });
                               },
-                              selectedColor: Colors.green,
+                              selectedColor: isCamera
+                                  ? Colors.redAccent
+                                  : Colors.green,
                               backgroundColor: Colors.grey.shade800,
-                              labelStyle: const TextStyle(color: Colors.white),
+                              labelStyle: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                              ),
                             );
                           }).toList(),
                         ),

@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import '../utils/oui_helper.dart';
+import '../utils/vendor_classifier.dart';
 
 typedef LogCallback = void Function(String msg);
 
@@ -9,8 +11,18 @@ class MdnsService {
   final String name;
   final String ip;
   final int port;
+  final String vendor;
+  final String category;
+  final bool isCamera;
 
-  MdnsService({required this.name, required this.ip, required this.port});
+  MdnsService({
+    required this.name,
+    required this.ip,
+    required this.port,
+    required this.vendor,
+    required this.category,
+    required this.isCamera,
+  });
 
   @override
   bool operator ==(Object other) =>
@@ -55,16 +67,17 @@ class MdnsScanner {
 
           final List<MdnsService> results = [];
 
-          socket.listen((RawSocketEvent event) {
+          socket.listen((RawSocketEvent event) async {
             if (event == RawSocketEvent.read) {
               Datagram? dg = socket.receive();
               if (dg != null) {
-                var services = _parseResponse(dg.data, dg.address);
+                var services = await _parseResponse(dg.data, dg.address);
                 for (var svc in services) {
                   if (!results.contains(svc)) {
                     results.add(svc);
+                    final cameraIcon = svc.isCamera ? '🔴' : '🟢';
                     onLog(
-                      '🎥 [mDNS] Phát hiện: ${svc.name} tại ${svc.ip}:${svc.port}',
+                      '$cameraIcon [mDNS] Phát hiện: ${svc.name} tại ${svc.ip}:${svc.port} | Vendor: ${svc.vendor}',
                     );
                   }
                 }
@@ -121,12 +134,50 @@ class MdnsScanner {
     return writer.buffer;
   }
 
-  // Phân tích gói phản hồi, trả về danh sách dịch vụ tìm thấy
-  List<MdnsService> _parseResponse(Uint8List data, InternetAddress sender) {
+  // Lấy địa chỉ MAC từ IP thông qua ARP
+  Future<String?> _getMacFromIp(String ip) async {
+    try {
+      if (Platform.isAndroid || Platform.isLinux) {
+        final result = await Process.run('cat', ['/proc/net/arp']);
+        final lines = result.stdout.toString().split('\n');
+        for (var line in lines) {
+          if (line.contains(ip)) {
+            final parts = line.split(RegExp(r'\s+'));
+            if (parts.length >= 4) {
+              final mac = parts[3].toUpperCase();
+              if (mac != '00:00:00:00:00:00') return mac;
+            }
+          }
+        }
+      } else if (Platform.isMacOS || Platform.isWindows) {
+        final result = await Process.run('arp', ['-a']);
+        final lines = result.stdout.toString().split('\n');
+        final ipPattern = RegExp(r'(\d{1,3}\.){3}\d{1,3}');
+        final macPattern = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})');
+        for (var line in lines) {
+          if (line.contains(ip)) {
+            final macMatch = macPattern.firstMatch(line);
+            if (macMatch != null) {
+              return macMatch.group(0)?.replaceAll('-', ':').toUpperCase();
+            }
+          }
+        }
+      }
+    } catch (e) {
+      onLog('⚠️ Lỗi đọc ARP: $e');
+    }
+    return null;
+  }
+
+  // Phân tích gói phản hồi, trả về danh sách dịch vụ tìm thấy (có vendor)
+  Future<List<MdnsService>> _parseResponse(
+    Uint8List data,
+    InternetAddress sender,
+  ) async {
     List<MdnsService> services = [];
-    // Giải mã đơn giản: tìm tên miền kết thúc bằng .local và địa chỉ IP
     final decoded = utf8.decode(data, allowMalformed: true);
-    // Tìm các chuỗi có đuôi .local (tên dịch vụ)
+
+    // Tìm tên dịch vụ (kết thúc bằng .local)
     final namePattern = RegExp(r'[a-zA-Z0-9_\-]+\.local');
     final nameMatches = namePattern.allMatches(decoded);
     String? serviceName;
@@ -161,7 +212,26 @@ class MdnsScanner {
     }
 
     if (serviceName != null && ip != null) {
-      services.add(MdnsService(name: serviceName, ip: ip, port: port));
+      // Lấy MAC và vendor
+      final mac = await _getMacFromIp(ip);
+      String vendor = "Không xác định";
+      if (mac != null && mac.isNotEmpty) {
+        vendor = OuiHelper.lookup(mac);
+      }
+      final category = VendorClassifier.classify(vendor);
+      final isCamera =
+          (category == VendorCategory.camera ||
+          category == VendorCategory.recorder);
+      services.add(
+        MdnsService(
+          name: serviceName,
+          ip: ip,
+          port: port,
+          vendor: vendor,
+          category: category.name,
+          isCamera: isCamera,
+        ),
+      );
     }
 
     return services;

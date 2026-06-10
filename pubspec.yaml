@@ -15,6 +15,11 @@ dependencies:
   multicast_dns: ^0.3.0
   xml: ^6.3.0
   http: ^1.1.0
+  wifi_scan: ^0.4.1+2
+  permission_handler: ^11.0.0
+  flutter_blue_plus: ^1.32.0
+  wakelock_plus: ^1.2.0
+  shared_preferences: ^2.2.0
 
 dev_dependencies:
   flutter_test:
@@ -27,6 +32,7 @@ flutter:
 
   assets:
     - assets/icon_app.png
+    - assets/oui_database.json
 
 flutter_launcher_icons:
   android: true
